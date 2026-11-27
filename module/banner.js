@@ -9,6 +9,6 @@ module.exports = (query, request) => {
   }[query.type || 0] || 'pc';
   return request(
     'POST', `https://music.163.com/api/v2/banner/get`, {clientType: type},
-    {crypto: 'linuxapi', proxy: query.proxy}
+    {crypto: 'weapi', proxy: query.proxy}
   )
 }

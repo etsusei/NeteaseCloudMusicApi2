@@ -9,8 +9,9 @@ module.exports = (query, request) => {
     ids: '[' + query.id + ']',
     br: parseInt(query.br || 999000)
   }
+  // 网易已停用 linuxapi(/api/linux/forward 返回 502)，改走 eapi；weapi 匿名调用会触发 -462 人机验证
   return request(
-    'POST', `https://music.163.com/api/song/enhance/player/url`, data,
-    {crypto: 'linuxapi', cookie: query.cookie, proxy: query.proxy}
+    'POST', `https://interface3.music.163.com/eapi/song/enhance/player/url`, data,
+    {crypto: 'eapi', cookie: query.cookie, url: '/api/song/enhance/player/url', proxy: query.proxy}
   )
 }
