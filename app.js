@@ -86,6 +86,19 @@ app.use((req, res, next) => {
   req.method === 'OPTIONS' ? res.status(204).end() : next()
 })
 
+// 服务器 VIP Cookie 只给“公开内容 + 播放取链”这类只读接口用。
+// 其余上游接口（改资料、登出、私信、评论、删歌单、云盘……）对匿名调用者一律不注入，
+// 否则任何人都能以运营者的 VIP 账号身份操作。路径统一转小写比较：Express 路由不区分大小写。
+const VIP_CONTENT_PATHS = new Set([
+  '/song/url', '/song/url/v1', '/song/detail',
+  '/playlist/detail', '/playlist/track/all',
+  '/album', '/artists', '/artist/album',
+  '/lyric', '/search', '/top/playlist', '/toplist', '/toplist/detail'
+])
+const normalizePath = (p) => (p || '/').toLowerCase().replace(/\/+$/, '') || '/'
+const isNeteaseAuthPath = (p) => p.startsWith('/login') || p.startsWith('/captcha')
+const usesVipCookie = (p) => VIP_CONTENT_PATHS.has(p) || p.startsWith('/api/music/')
+
 // cookie parser - 自动注入 VIP Cookie / 识别网易云登录用户
 app.use((req, res, next) => {
   req.cookies = {}
@@ -110,10 +123,16 @@ app.use((req, res, next) => {
   }
 
   if (!req.userAccount) {
-    // 登录/验证码必须使用独立会话，不能混入服务器 VIP 账号的 MUSIC_U。
-    const isNeteaseAuthFlow = req.path.startsWith('/login') || req.path.startsWith('/captcha')
-    if (!isNeteaseAuthFlow) appendCookies(VIP_COOKIE)
-    appendCookies(req.headers.cookie)
+    // 标准 Cookie 头里自带 MUSIC_U 的调用方同样是在用自己的账号：
+    // 不注入 VIP，也不进共享缓存（与 routes/music.js 的 hasOwnAccount 判断一致）。
+    try { appendCookies(req.headers.cookie) } catch (e) { /* 非法编码的 Cookie 头直接忽略 */ }
+    if (req.cookies.MUSIC_U) {
+      req.userAccount = true
+    } else {
+      // 登录/验证码必须使用独立会话，不能混入服务器 VIP 账号的 MUSIC_U。
+      const p = normalizePath(req.path)
+      if (!isNeteaseAuthPath(p) && usesVipCookie(p)) appendCookies(VIP_COOKIE)
+    }
   }
 
   next()
@@ -162,8 +181,11 @@ const LONG_CACHE_PATHS = ['/song/detail', '/lyric', '/album', '/artist/album']
 app.use((req, res, next) => {
   // 用户登录态的请求绝不能进共享缓存：私人歌单/播放权益会串号；
   // 登录轮询接口(/login/qr/check 等)缓存了会卡在同一个状态
-  if (req.userAccount || req.path.startsWith('/login') || req.path.startsWith('/captcha')) return next()
-  const middleware = LONG_CACHE_PATHS.includes(req.path) ? longCache : shortCache
+  // 只缓存 GET/HEAD：apicache 只按 URL 作键，POST 带不同 body 也会命中同一条缓存
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+  const p = normalizePath(req.path)
+  if (req.userAccount || isNeteaseAuthPath(p)) return next()
+  const middleware = LONG_CACHE_PATHS.includes(p) ? longCache : shortCache
   return middleware(req, res, next)
 })
 
@@ -173,12 +195,12 @@ app.use(express.static(path.join(__dirname, 'public')))
 
 // 代理路由 - 伪造请求头获取第三方音乐 URL
 app.get('/proxy', async (req, res) => {
-  const id = req.query.id
+  const id = typeof req.query.id === 'string' ? req.query.id.trim() : ''
 
-  if (!id) {
+  if (!/^\d{1,20}$/.test(id)) {
     return res.status(400).json({
       code: 400,
-      msg: 'Missing id parameter',
+      msg: 'Invalid id parameter',
       url: null
     })
   }
@@ -190,7 +212,7 @@ app.get('/proxy', async (req, res) => {
     const { URL } = require('url')
 
     // 发起请求并跟随重定向
-    const fetchWithRedirect = (urlString, maxRedirects = 10) => {
+    const fetchWithRedirect = (urlString, maxRedirects = 3) => {
       return new Promise((resolve, reject) => {
         const urlObj = new URL(urlString)
 
@@ -207,6 +229,7 @@ app.get('/proxy', async (req, res) => {
         }
 
         const request = https.request(options, (response) => {
+          response.resume() // 只看状态码和 Location，不读 body，及时释放连接
           if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
             if (maxRedirects > 0) {
               // 处理相对路径重定向
@@ -226,6 +249,7 @@ app.get('/proxy', async (req, res) => {
           }
         })
 
+        request.setTimeout(10000, () => request.destroy(new Error('Upstream timeout')))
         request.on('error', reject)
         request.end()
       })
@@ -240,9 +264,10 @@ app.get('/proxy', async (req, res) => {
     })
 
   } catch (error) {
-    res.status(500).json({
-      code: 500,
-      msg: error.message,
+    console.error('[proxy] error:', error.message)
+    res.status(502).json({
+      code: 502,
+      msg: 'Upstream request failed',
       url: null
     })
   }
@@ -268,11 +293,26 @@ fs.readdirSync(path.join(__dirname, 'module')).reverse().forEach(file => {
         res.status(answer.status).send(answer.body)
       })
       .catch(answer => {
-        console.log('[ERR]', decodeURIComponent(req.originalUrl))
+        console.log('[ERR]', req.originalUrl)
+        // 模块偶尔会以普通 Error reject（例如上游返回结构异常），此时没有 status/body，
+        // 直接读 answer.body.code 会在 catch 里再抛错，变成未处理的 rejection 拖垮进程
+        if (!answer || !answer.body || typeof answer.status !== 'number') {
+          if (answer instanceof Error) console.error('[ERR]', answer.message)
+          return res.status(502).send({ code: 502, msg: '上游请求失败' })
+        }
         if (answer.body.code == '301') answer.body.msg = '需要登录'
         res.status(answer.status).send(answer.body)
       })
   })
+})
+
+// 全局错误处理：不论 NODE_ENV 是什么，都不把堆栈、文件路径返回给客户端
+// （body-parser 的 JSON 解析错误、模块同步抛出的异常等都会走到这里）
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err)
+  const status = Number.isInteger(err && err.status) && err.status >= 400 && err.status < 600 ? err.status : 500
+  if (status >= 500) console.error('[Unhandled]', req.method, req.originalUrl, err)
+  res.status(status).json({ code: status, msg: status >= 500 ? '服务器错误' : '请求无效' })
 })
 
 const port = process.env.PORT || 3000

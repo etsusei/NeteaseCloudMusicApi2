@@ -15,7 +15,7 @@ const loginRateLimit = createRateLimiter({
 router.post('/login', loginRateLimit, async (req, res) => {
   const { username, password } = req.body;
 
-  if (!username || !password) {
+  if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
     return res.status(400).json({ code: 400, msg: '用户名和密码不能为空' });
   }
 
@@ -66,7 +66,8 @@ router.post('/refresh', authMiddleware, (req, res) => {
     });
   }
 
-  const token = generateToken(req.user);
+  // 从数据库当前行签发（authMiddleware 已确认账号存在且密码未变）
+  const token = generateToken(req.authUser);
   res.json({
     code: 200,
     msg: '续期成功',
@@ -97,6 +98,16 @@ router.get('/me', authMiddleware, async (req, res) => {
 router.put('/profile', authMiddleware, async (req, res) => {
   const { username, password, newPassword } = req.body;
 
+  if (typeof password !== 'string' || !password) {
+    return res.status(400).json({ code: 400, msg: '请输入当前密码' });
+  }
+  if (newPassword !== undefined && newPassword !== '' && (typeof newPassword !== 'string' || newPassword.length < 6)) {
+    return res.status(400).json({ code: 400, msg: '新密码至少6个字符' });
+  }
+  if (username !== undefined && username !== '' && (typeof username !== 'string' || username.length > 50)) {
+    return res.status(400).json({ code: 400, msg: '用户名无效' });
+  }
+
   try {
     // 验证当前密码
     const userResult = await pool.query(
@@ -125,13 +136,18 @@ router.put('/profile', authMiddleware, async (req, res) => {
       await pool.query('UPDATE users SET username = $1 WHERE id = $2', [username, req.user.id]);
     }
 
-    // 更新密码
+    // 更新密码：旧 token 随之全部失效（pwv 变化），给当前会话换发新 token
+    let token;
     if (newPassword) {
       const newHash = await bcrypt.hash(newPassword, 10);
-      await pool.query('UPDATE users SET password = $1 WHERE id = $2', [newHash, req.user.id]);
+      const updated = await pool.query(
+        'UPDATE users SET password = $1 WHERE id = $2 RETURNING id, username, password, is_admin',
+        [newHash, req.user.id]
+      );
+      token = generateToken(updated.rows[0]);
     }
 
-    res.json({ code: 200, msg: '更新成功' });
+    res.json({ code: 200, msg: '更新成功', data: token ? { token } : undefined });
   } catch (err) {
     console.error('Update profile error:', err);
     res.status(500).json({ code: 500, msg: '服务器错误' });

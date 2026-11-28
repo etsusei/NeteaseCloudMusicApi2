@@ -1,4 +1,6 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const pool = require('./db');
 
 const JWT_SECRET = (process.env.JWT_SECRET || '').trim();
 const JWT_EXPIRES_IN = '7d';
@@ -13,44 +15,70 @@ if (!JWT_SECRET || JWT_SECRET === 'default-secret-change-me' || JWT_SECRET.lengt
   throw new Error('JWT_SECRET must be set to a strong random value of at least 32 characters');
 }
 
-// Generate JWT token
+// 密码版本：从当前密码哈希派生的短指纹。改密码 / 重置密码后哈希变化，
+// 之前签发的 token 里的 pwv 对不上，从而全部失效（无需额外的数据库字段）。
+function passwordVersion(passwordHash) {
+  return crypto.createHash('sha256').update(String(passwordHash || '')).digest('hex').slice(0, 16);
+}
+
+// Generate JWT token. user 必须是数据库里的当前行（含 password 哈希）。
 function generateToken(user) {
   return jwt.sign(
-    { id: user.id, username: user.username, is_admin: user.is_admin },
+    { id: user.id, username: user.username, is_admin: user.is_admin, pwv: passwordVersion(user.password) },
     JWT_SECRET,
-    { expiresIn: JWT_EXPIRES_IN }
+    { algorithm: 'HS256', expiresIn: JWT_EXPIRES_IN }
   );
 }
 
-// Verify JWT token middleware
-function authMiddleware(req, res, next) {
+const unauthorized = (res, msg, authCode) => res.status(401).json({ code: 401, msg, auth_code: authCode });
+
+// Verify JWT token middleware.
+// 签名有效还不够：每次都回库确认账号仍存在、密码没变，并以数据库里的当前身份
+// （用户名、is_admin）作为 req.user，这样删号、改密、降级都能立即生效。
+async function authMiddleware(req, res, next) {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({
-      code: 401,
-      msg: '未登录',
-      auth_code: AUTH_CODES.REQUIRED
-    });
+    return unauthorized(res, '未登录', AUTH_CODES.REQUIRED);
   }
 
   const token = authHeader.substring(7);
 
+  let decoded;
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded;
-    next();
+    decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
   } catch (err) {
     const expired = err && err.name === 'TokenExpiredError';
-    return res.status(401).json({
-      code: 401,
-      msg: expired ? '登录已过期' : '登录凭证无效',
-      auth_code: expired ? AUTH_CODES.EXPIRED : AUTH_CODES.INVALID
-    });
+    return unauthorized(res, expired ? '登录已过期' : '登录凭证无效', expired ? AUTH_CODES.EXPIRED : AUTH_CODES.INVALID);
   }
+
+  if (!decoded || !Number.isInteger(decoded.id) || typeof decoded.pwv !== 'string') {
+    return unauthorized(res, '登录凭证无效', AUTH_CODES.INVALID);
+  }
+
+  let row;
+  try {
+    const result = await pool.query(
+      'SELECT id, username, password, is_admin FROM users WHERE id = $1',
+      [decoded.id]
+    );
+    row = result.rows[0];
+  } catch (err) {
+    // 数据库不可用不是凭证问题：不带 auth_code，前端不会因此登出
+    console.error('Auth lookup error:', err);
+    return res.status(503).json({ code: 503, msg: '服务暂时不可用' });
+  }
+
+  if (!row || passwordVersion(row.password) !== decoded.pwv) {
+    return unauthorized(res, '登录凭证已失效，请重新登录', AUTH_CODES.INVALID);
+  }
+
+  req.user = { id: row.id, username: row.username, is_admin: !!row.is_admin };
+  req.authUser = row;
+  next();
 }
 
-// Verify admin permission middleware (requires authMiddleware first)
+// Verify admin permission middleware：is_admin 取自数据库当前值，不信任 token 里的声明
 function adminMiddleware(req, res, next) {
   authMiddleware(req, res, () => {
     if (!req.user || !req.user.is_admin) {
@@ -64,6 +92,7 @@ module.exports = {
   generateToken,
   authMiddleware,
   adminMiddleware,
+  passwordVersion,
   JWT_SECRET,
   JWT_EXPIRES_IN,
   AUTH_CODES
