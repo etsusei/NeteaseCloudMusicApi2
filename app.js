@@ -21,7 +21,7 @@ const normalizeOrigin = (value) => {
   }
 }
 
-const ALLOWED_ORIGINS = (process.env.FRONTEND_ORIGINS || 'https://ne0n.zeabur.app')
+const ALLOWED_ORIGINS = (process.env.FRONTEND_ORIGINS || 'https://ne0n.me')
   .split(',')
   .map(origin => normalizeOrigin(origin.trim()))
   .filter(Boolean)
