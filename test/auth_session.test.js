@@ -1,8 +1,5 @@
-// 本地账号会话 + 安全回归测试（不连数据库、不访问网易云）：
-// 在加载 app 之前用 require.cache 换掉 util/db.js（内存假库）和 util/request.js（记录上游 Cookie）。
-// 单独运行：npx mocha test/auth_session.test.js --exit
 const assert = require('assert')
-const path = require('path')
+const { useApp } = require('./helpers')
 const jwt = require('jsonwebtoken')
 
 const users = new Map()
@@ -11,7 +8,7 @@ const upstreamCalls = []
 const fakePool = {
   query: async (sql, params = []) => {
     const q = sql.replace(/\s+/g, ' ').trim()
-    if (q.startsWith('SELECT id, username, password, is_admin FROM users WHERE id = $1')) {
+    if (q.startsWith('SELECT id, username, password, is_admin, created_at FROM users WHERE id = $1')) {
       const row = users.get(params[0])
       return { rows: row ? [{ ...row }] : [] }
     }
@@ -19,13 +16,11 @@ const fakePool = {
       const row = [...users.values()].find(u => u.username === params[0])
       return { rows: row ? [{ ...row }] : [] }
     }
-    if (q.startsWith('SELECT password FROM users WHERE id = $1')) {
-      const row = users.get(params[0])
-      return { rows: row ? [{ password: row.password }] : [] }
-    }
-    if (q.startsWith('UPDATE users SET password = $1 WHERE id = $2')) {
-      const row = users.get(params[1])
-      row.password = params[0]
+    if (q.startsWith('UPDATE users SET username = COALESCE')) {
+      const row = users.get(params[2])
+      if (!row || row.password !== params[3]) return { rows: [] }
+      if (params[0]) row.username = params[0]
+      if (params[1]) row.password = params[1]
       return { rows: [{ ...row }] }
     }
     // 其余查询（管理后台统计等）返回空结果即可
@@ -38,48 +33,8 @@ const fakeRequest = (method, url, data, options = {}) => {
   return Promise.resolve({ status: 200, body: { code: 200, owner: (options.cookie || {}).MUSIC_U || null }, cookie: [] })
 }
 
-const stub = (rel, exports) => {
-  const file = require.resolve(path.join(__dirname, '..', rel))
-  require.cache[file] = { id: file, filename: file, loaded: true, exports }
-}
-
-let app
-let host
-
-const call = (method, urlPath, { token, headers = {}, body } = {}) => fetch(`${host}${urlPath}`, {
-  method,
-  headers: {
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-    ...headers
-  },
-  body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body))
-})
-
 describe('本地账号会话与安全回归', function () {
-  this.timeout(20000)
-
-  before(done => {
-    process.env.JWT_SECRET = 'test-secret-with-at-least-32-characters'
-    process.env.VIP_COOKIE = 'MUSIC_U=dummyvip'
-    process.env.HOST = '127.0.0.1'
-    process.env.PORT = '0'
-    delete process.env.NODE_ENV
-    stub('util/db.js', fakePool)
-    stub('util/request.js', fakeRequest)
-    app = require('../app')
-    const setHost = () => {
-      host = `http://127.0.0.1:${app.server.address().port}`
-      done()
-    }
-    if (app.server.listening) setHost()
-    else app.server.once('listening', setHost)
-  })
-
-  after(done => {
-    if (!app || !app.server.listening) return done()
-    app.server.close(done)
-  })
+  const { call } = useApp({ pool: fakePool, request: fakeRequest, vipCookie: 'MUSIC_U=dummyvip' })
 
   beforeEach(async () => {
     const bcrypt = require('bcrypt')

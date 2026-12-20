@@ -1,25 +1,19 @@
-const assert = require('assert')
-const request = require('./request')
-const host = global.host || 'http://localhost:3000'
+const assert = require('assert').strict
+const { useApp } = require('./helpers')
+const { checkedJson } = require('./request')
 
-console.log('注意: 测试登录需在 test/login.test.js 中填写账号密码!!!');
-
-describe('测试登录是否正常', () => {
-  it('手机登录 code 应该等于200', done => {
-    const qs = {
-      phone: phone,
-      password: password
+describe('手机登录接口', () => {
+  const { call } = useApp({
+    request: async (method, url, data) => {
+      assert.equal(method, 'POST')
+      assert.equal(data.phone, 'test')
+      assert.equal(data.captcha, 'sample')
+      return { status: 200, body: { code: 200, ...{ account: { id: 1 } } } }
     }
+  })
 
-    request.get({url: `${host}/login/cellphone`, qs: qs}, (err, res, body) => {
-      if (!err && res.statusCode == 200) {
-        body = JSON.parse(body)
-        assert(body.code === 200)
-        done()
-      }
-      else{
-        done(err)
-      }
-    })
+  it('正确传参并返回业务数据', async () => {
+    const body = await checkedJson(await call('POST', '/login/cellphone', { body: { phone: 'test', captcha: 'sample' } }))
+    assert.equal(body.account.id, 1)
   })
 })

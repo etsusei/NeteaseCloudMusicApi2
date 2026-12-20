@@ -102,7 +102,12 @@ const createRequest = (method, url, data = {}, options = {}) => {
     }
 
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 15000)
+    const abort = () => controller.abort()
+    const timeout = setTimeout(abort, options.timeoutMs || 15000)
+    if (options.signal) {
+      if (options.signal.aborted) abort()
+      else options.signal.addEventListener('abort', abort, { once: true })
+    }
 
     const fetchOptions = {
       method: method,
@@ -115,7 +120,7 @@ const createRequest = (method, url, data = {}, options = {}) => {
 
     fetch(url, fetchOptions)
       .then(async res => {
-        clearTimeout(timeout)
+        // 收到响应头后仍需限制读取响应体的时间。
         const rawBody = Buffer.from(await res.arrayBuffer())
         const body = options.crypto === 'eapi' ? rawBody : rawBody.toString()
 
@@ -162,10 +167,13 @@ const createRequest = (method, url, data = {}, options = {}) => {
         else reject(answer)
       })
       .catch(err => {
-        clearTimeout(timeout)
         answer.status = err.name === 'AbortError' ? 504 : 502
         answer.body = { code: answer.status, msg: 'Upstream request failed' }
         reject(answer)
+      })
+      .finally(() => {
+        clearTimeout(timeout)
+        if (options.signal) options.signal.removeEventListener('abort', abort)
       })
   })
 }

@@ -5,8 +5,10 @@
   "scripts": {
     "start": "node app.js",
     "build": "node app.js",
-    "test": "mocha -r intelli-espower-loader -t 20000 app.test.js --exit",
-    "lint-fix": "eslint --fix --ext .js app.js module/ util/ test/ "
+    "test": "mocha -t 20000 app.test.js \"test/*.test.js\"",
+    "test:live": "mocha -t 25000 test/live/*.js",
+    "lint": "eslint --ext .js app.js app.test.js routes/ scripts/ module/ util/ test/",
+    "lint-fix": "npm run lint -- --fix"
   },
   "keywords": [
     "网易云音乐",

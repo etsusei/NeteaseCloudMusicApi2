@@ -168,14 +168,15 @@
 
 ## 环境要求
 
-需要 NodeJS 8.12+ 环境
+使用 Node.js 22 和 PostgreSQL。服务启动时从环境变量或本地 `.env` 读取 `DATABASE_URL`、`JWT_SECRET` 和 `FRONTEND_ORIGINS`。JWT 密钥需为至少 32 个字符的随机值。数据库初始化和运维脚本从进程环境读取 `DATABASE_URL`。
 
 ## 安装
 
 ```shell
-$ git clone git@github.com:Binaryify/NeteaseCloudMusicApi.git
-$ npm install
+npm ci
 ```
+
+新数据库在设置好连接变量后运行 `node scripts/init-db.js`。已有数据库无需为本次歌单排序升级表结构。
 
 ## 运行
 
@@ -205,14 +206,24 @@ $ set PORT=4000 && node app.js
 
 [changelog](https://github.com/Binaryify/NeteaseCloudMusicApi/blob/master/CHANGELOG.MD)
 
-## 单元测试
+## 歌单备份
+
+先部署后端再部署前端。带有本地用户身份的 `POST /api/export/selected` 接收 `{ "ids": [1, 2] }`。原有 `GET /api/export` 仍支持全量导出。2.0 文件按页面顺序排列，导入时仍接受 1.0 文件。
+
+`POST /api/export` 的 JSON 上限为 16 MiB。前端将大文件按完整歌单分包，每包单独提交事务，每次数据库写入最多 500 首。重试时会跳过当前用户下同名、同封面且歌曲 ID 顺序一致的歌单。反向代理的请求体上限也应覆盖该大小。
+
+重置密码使用 `node scripts/reset-password.js <用户名>`。新密码从隐藏输入或标准输入读取，不再通过命令行参数传入。
+
+## 测试
 
 ```shell
-$ npm test
+npm run lint
+npm test
 ```
 
-![单元测试](https://raw.githubusercontent.com/Binaryify/NeteaseCloudMusicApi/master/static/screenshot1.png)
-![单元测试](https://raw.githubusercontent.com/Binaryify/NeteaseCloudMusicApi/master/static/screenshot2.png)
+默认测试不访问外部服务。设置专用的 `NEON_TEST_DATABASE_URL` 后，同一命令还会在临时 schema 中验证备份和并发事务。测试结束后清理该 schema。服务器发布工作流在 PostgreSQL 17 上执行这些检查。
+
+真实上游测试仅在运行 `npm run test:live` 并指定 `NEON_LIVE_URL` 时执行。手机登录用例另需测试账号的 `NEON_TEST_PHONE` 和 `NEON_TEST_PASSWORD`，缺少时跳过。
 
 ## 贡献者
 ![](https://opencollective.com/NeteaseCloudMusicApi/contributors.svg?width=890)

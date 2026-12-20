@@ -1,15 +1,10 @@
-const get = ({ url, qs }, callback) => {
-  const target = new URL(url)
-  Object.keys(qs || {}).forEach(key => {
-    target.searchParams.set(key, qs[key])
-  })
+const assert = require('assert').strict
 
-  fetch(target)
-    .then(async response => {
-      const body = await response.text()
-      callback(null, { statusCode: response.status }, body)
-    })
-    .catch(error => callback(error))
+async function checkedJson(response) {
+  assert.equal(response.status, 200, `HTTP ${response.status}`)
+  const body = await response.json()
+  assert.equal(body.code, 200, `业务状态 ${body.code}`)
+  return body
 }
 
-module.exports = { get }
+module.exports = { checkedJson }

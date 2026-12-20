@@ -2,12 +2,11 @@
 
 module.exports = (query, request) => {
   query.cookie.os = 'pc'
-  query.desc = query.desc || ''
-  query.tags = query.tags || ''
+  const id = query.id
   const data = {
-    '/api/playlist/desc/update': `{"id":${query.id},"desc":"${query.desc}"}`,
-    '/api/playlist/tags/update': `{"id":${query.id},"tags":"${query.tags}"}`,
-    '/api/playlist/update/name': `{"id":${query.id},"name":"${query.name}"}`
+    '/api/playlist/desc/update': JSON.stringify({ id, desc: query.desc || '' }),
+    '/api/playlist/tags/update': JSON.stringify({ id, tags: query.tags || '' }),
+    '/api/playlist/update/name': JSON.stringify({ id, name: query.name || '' })
   }
   return request(
     'POST', `https://music.163.com/weapi/batch`, data,

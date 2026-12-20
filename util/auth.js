@@ -1,6 +1,5 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
-const pool = require('./db');
 
 const JWT_SECRET = (process.env.JWT_SECRET || '').trim();
 const JWT_EXPIRES_IN = '7d';
@@ -58,14 +57,14 @@ async function authMiddleware(req, res, next) {
 
   let row;
   try {
-    const result = await pool.query(
-      'SELECT id, username, password, is_admin FROM users WHERE id = $1',
+    const result = await req.app.locals.pool.query(
+      'SELECT id, username, password, is_admin, created_at FROM users WHERE id = $1',
       [decoded.id]
     );
     row = result.rows[0];
   } catch (err) {
     // 数据库不可用不是凭证问题：不带 auth_code，前端不会因此登出
-    console.error('Auth lookup error:', err);
+    console.error('Auth lookup error:', err.code);
     return res.status(503).json({ code: 503, msg: '服务暂时不可用' });
   }
 

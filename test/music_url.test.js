@@ -1,23 +1,19 @@
-const assert = require('assert')
-const request = require('./request')
-const host = global.host || 'http://localhost:3000'
+const assert = require('assert').strict
+const { useApp } = require('./helpers')
+const { checkedJson } = require('./request')
 
-describe('测试获取歌曲是否正常', () => {
-  it('歌曲的 url 不应该为空', done => {
-    const qs = {
-      id: 462791935,
-      br: 999000
+describe('歌曲地址接口', () => {
+  const { call } = useApp({
+    request: async (method, url, data) => {
+      assert.equal(method, 'POST')
+      assert.equal(data.ids, '[462791935]')
+      assert.equal(data.br, 999000)
+      return { status: 200, body: { code: 200, ...{ data: [{ url: 'https://example.invalid/track.mp3' }] } } }
     }
+  })
 
-    request.get({url: `${host}/song/url`, qs: qs}, (err, res, body) => {
-      if (!err && res.statusCode == 200) {
-        body = JSON.parse(body)
-        assert(!!body.data[0].url)
-        done()
-      }
-      else{
-        done(err)
-      }
-    })
-  });
-});
+  it('正确传参并返回业务数据', async () => {
+    const body = await checkedJson(await call('GET', '/song/url?id=462791935&br=999000'))
+    assert(body.data[0].url)
+  })
+})

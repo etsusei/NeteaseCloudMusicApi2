@@ -1,22 +1,18 @@
-const assert = require('assert')
-const request = require('./request')
-const host = global.host || 'http://localhost:3000'
+const assert = require('assert').strict
+const { useApp } = require('./helpers')
+const { checkedJson } = require('./request')
 
-describe('测试获取歌词是否正常', () => {
-  it('数据应该有 lrc 字段', done => {
-    const qs = {
-      id: 347230
+describe('歌词接口', () => {
+  const { call } = useApp({
+    request: async (method, url, data) => {
+      assert.equal(method, 'POST')
+      assert.equal(data.id, '347230')
+      return { status: 200, body: { code: 200, ...{ lrc: { lyric: 'test' } } } }
     }
+  })
 
-    request.get({url: `${host}/lyric`, qs: qs}, (err, res, body) => {
-      if (!err && res.statusCode == 200) {
-        body = JSON.parse(body)
-        assert(typeof body.lrc !== 'undefined')
-        done()
-      }
-      else{
-        done(err)
-      }
-    })
+  it('正确传参并返回业务数据', async () => {
+    const body = await checkedJson(await call('GET', '/lyric?id=347230'))
+    assert.equal(typeof body.lrc.lyric, 'string')
   })
 })

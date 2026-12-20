@@ -6,10 +6,7 @@ const { getAnonymousToken, DEVICE_COOKIE } = require('../util/anonymous')
 
 module.exports = async (query, request) => {
   const cookie = { ...DEVICE_COOKIE }
-  const anonToken = await getAnonymousToken().catch((e) => {
-    console.log('[QR] 匿名 token 获取失败:', e && (e.message || (e.body && e.body.message)) || String(e))
-    return ''
-  })
+  const anonToken = await getAnonymousToken(request).catch(() => '')
   if (anonToken) cookie.MUSIC_A = anonToken
 
   const data = { type: 3 }

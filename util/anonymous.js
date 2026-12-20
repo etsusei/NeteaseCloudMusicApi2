@@ -1,7 +1,6 @@
 // 匿名设备身份：网易新版风控要求登录流程带可信的设备指纹和匿名账号 token(MUSIC_A)，
 // 纯网页版 weapi 二维码登录已被下线(返回 8821 "请切换其他登录方式或升级新版本再试")
 const crypto = require('crypto')
-const request = require('./request')
 
 const ID_XOR_KEY = '3go8&$8*3*3h0k(2)2'
 
@@ -25,17 +24,26 @@ const encodeDeviceId = (id) => {
   return crypto.createHash('md5').update(xored, 'utf8').digest('base64')
 }
 
-let cached = null // { token, ts }
+const sessions = new WeakMap()
 const TTL = 24 * 60 * 60 * 1000
 // 失败也缓存一段时间：注册接口的老通道(eapi/weapi)已被网易关闭(返回 400)，
 // 新通道要 xeapi 协议暂未移植。轮询每 2 秒一次，不能每次都白打一发注册请求。
 const FAIL_TTL = 10 * 60 * 1000
-let failedAt = 0
 
-const getAnonymousToken = async () => {
-  if (cached && Date.now() - cached.ts < TTL) return cached.token
-  if (Date.now() - failedAt < FAIL_TTL) return ''
+// 同一请求实现共用一次注册。成功和失败都缓存，避免冷启动并发重复注册。
+function getAnonymousToken(request = require('./request')) {
+  const current = sessions.get(request)
+  if (current && Date.now() < current.until) return current.promise
+  const entry = { until: Infinity }
+  entry.promise = register(request).then(token => {
+    entry.until = Date.now() + (token ? TTL : FAIL_TTL)
+    return token
+  })
+  sessions.set(request, entry)
+  return entry.promise
+}
 
+async function register(request) {
   try {
     const username = Buffer.from(`${deviceId} ${encodeDeviceId(deviceId)}`).toString('base64')
     const result = await request(
@@ -47,13 +55,11 @@ const getAnonymousToken = async () => {
       .find(p => p.startsWith('MUSIC_A='))
     const token = musicA ? musicA.slice('MUSIC_A='.length) : ''
     if (token) {
-      cached = { token, ts: Date.now() }
       console.log('[Anonymous] 匿名 token 获取成功')
       return token
     }
   } catch (e) { /* 走下面的失败缓存 */ }
 
-  failedAt = Date.now()
   console.log('[Anonymous] 匿名 token 不可用，二维码流程将不带 MUSIC_A')
   return ''
 }

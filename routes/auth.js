@@ -1,18 +1,10 @@
 const express = require('express');
 const bcrypt = require('bcrypt');
-const pool = require('../util/db');
 const { generateToken, authMiddleware } = require('../util/auth');
-const createRateLimiter = require('../util/rateLimit');
-
 const router = express.Router();
-const loginRateLimit = createRateLimiter({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  message: { code: 429, msg: 'Too many login attempts, please try again later' }
-});
 
 // 登录
-router.post('/login', loginRateLimit, async (req, res) => {
+router.post('/login', async (req, res) => {
   const { username, password } = req.body;
 
   if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
@@ -20,7 +12,7 @@ router.post('/login', loginRateLimit, async (req, res) => {
   }
 
   try {
-    const result = await pool.query(
+    const result = await req.app.locals.pool.query(
       'SELECT id, username, password, is_admin FROM users WHERE username = $1',
       [username]
     );
@@ -50,7 +42,7 @@ router.post('/login', loginRateLimit, async (req, res) => {
       }
     });
   } catch (err) {
-    console.error('Login error:', err);
+    console.error('Login error:', err.code);
     res.status(500).json({ code: 500, msg: '服务器错误' });
   }
 });
@@ -75,23 +67,9 @@ router.post('/refresh', authMiddleware, (req, res) => {
   });
 });
 
-// 获取当前用户信息
-router.get('/me', authMiddleware, async (req, res) => {
-  try {
-    const result = await pool.query(
-      'SELECT id, username, is_admin, created_at FROM users WHERE id = $1',
-      [req.user.id]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ code: 404, msg: '用户不存在' });
-    }
-
-    res.json({ code: 200, data: result.rows[0] });
-  } catch (err) {
-    console.error('Get user error:', err);
-    res.status(500).json({ code: 500, msg: '服务器错误' });
-  }
+// 鉴权已读取了最新用户记录，响应只挑选公开字段。
+router.get('/me', authMiddleware, (req, res) => {
+  res.json({ code: 200, data: { ...req.user, created_at: req.authUser.created_at } });
 });
 
 // 修改用户信息
@@ -109,47 +87,28 @@ router.put('/profile', authMiddleware, async (req, res) => {
   }
 
   try {
-    // 验证当前密码
-    const userResult = await pool.query(
-      'SELECT password FROM users WHERE id = $1',
-      [req.user.id]
-    );
-
-    if (userResult.rows.length === 0) {
-      return res.status(404).json({ code: 404, msg: '用户不存在' });
-    }
-
-    const validPassword = await bcrypt.compare(password, userResult.rows[0].password);
-    if (!validPassword) {
+    const oldHash = req.authUser.password;
+    if (!await bcrypt.compare(password, oldHash)) {
       return res.status(401).json({ code: 401, msg: '当前密码错误' });
     }
-
-    // 更新用户名
-    if (username && username !== req.user.username) {
-      const existing = await pool.query(
-        'SELECT id FROM users WHERE username = $1 AND id != $2',
-        [username, req.user.id]
-      );
-      if (existing.rows.length > 0) {
-        return res.status(400).json({ code: 400, msg: '用户名已被使用' });
-      }
-      await pool.query('UPDATE users SET username = $1 WHERE id = $2', [username, req.user.id]);
+    const name = username ? username.trim() : null;
+    if (username && !name) return res.status(400).json({ code: 400, msg: '用户名无效' });
+    const hash = newPassword ? await bcrypt.hash(newPassword, 10) : null;
+    // 单条语句原子更新。验证期间若已改密，不覆盖新密码。
+    const updated = await req.app.locals.pool.query(
+      `UPDATE users SET username = COALESCE($1, username), password = COALESCE($2, password)
+       WHERE id = $3 AND password = $4 RETURNING id, username, password, is_admin, created_at`,
+      [name, hash, req.user.id, oldHash]
+    );
+    if (!updated.rows.length) {
+      return res.status(409).json({ code: 409, msg: '账号已变更，请重新登录' });
     }
-
-    // 更新密码：旧 token 随之全部失效（pwv 变化），给当前会话换发新 token
-    let token;
-    if (newPassword) {
-      const newHash = await bcrypt.hash(newPassword, 10);
-      const updated = await pool.query(
-        'UPDATE users SET password = $1 WHERE id = $2 RETURNING id, username, password, is_admin',
-        [newHash, req.user.id]
-      );
-      token = generateToken(updated.rows[0]);
-    }
-
-    res.json({ code: 200, msg: '更新成功', data: token ? { token } : undefined });
+    const row = updated.rows[0];
+    const user = { id: row.id, username: row.username, is_admin: row.is_admin, created_at: row.created_at };
+    res.json({ code: 200, msg: '更新成功', data: { user, token: hash ? generateToken(row) : undefined } });
   } catch (err) {
-    console.error('Update profile error:', err);
+    if (err.code === '23505') return res.status(409).json({ code: 409, msg: '用户名已被使用' });
+    console.error('Update profile error:', err.code);
     res.status(500).json({ code: 500, msg: '服务器错误' });
   }
 });

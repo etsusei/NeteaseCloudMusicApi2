@@ -1,22 +1,19 @@
-const assert = require('assert')
-const request = require('./request')
-const host = global.host || 'http://localhost:3000'
+const assert = require('assert').strict
+const { useApp } = require('./helpers')
+const { checkedJson } = require('./request')
 
-describe('测试搜索是否正常', () => {
-  it('获取到的数据的 name 应该和搜索关键词一致', done => {
-    const qs = {
-      keywords: '海阔天空',
-      type: 1
+describe('搜索接口', () => {
+  const { call } = useApp({
+    request: async (method, url, data) => {
+      assert.equal(method, 'POST')
+      assert.equal(data.s, '海阔天空')
+      assert.equal(data.type, '1')
+      return { status: 200, body: { code: 200, ...{ result: { songs: [{ name: '海阔天空' }] } } } }
     }
-    request.get({url: `${host}/search`, qs: qs}, (err, res, body) => {
-      if (!err && res.statusCode == 200) {
-        body = JSON.parse(body)
-        assert(body.result.songs[0].name === '海阔天空')
-        done()
-      }
-      else{
-        done(err)
-      }
-    })
+  })
+
+  it('正确传参并返回业务数据', async () => {
+    const body = await checkedJson(await call('GET', '/search?keywords=海阔天空&type=1'))
+    assert.equal(body.result.songs[0].name, '海阔天空')
   })
 })

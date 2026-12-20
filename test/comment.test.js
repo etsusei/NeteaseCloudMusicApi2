@@ -1,22 +1,19 @@
-const assert = require('assert')
-const request = require('./request')
-const host = global.host || 'http://localhost:3000'
+const assert = require('assert').strict
+const { useApp } = require('./helpers')
+const { checkedJson } = require('./request')
 
-describe('测试获取评论是否正常', () => {
-  it('数据的 code 应该为200', done => {
-    const qs = {
-      id: 32311
+describe('专辑评论接口', () => {
+  const { call } = useApp({
+    request: async (method, url, data) => {
+      assert.equal(method, 'POST')
+      assert(url.endsWith('R_AL_3_32311'))
+      assert.equal(data.limit, 20)
+      return { status: 200, body: { code: 200, ...{ comments: [] } } }
     }
+  })
 
-    request.get({url: `${host}/comment/album`, qs: qs}, (err, res, body) => {
-      if (!err && res.statusCode == 200) {
-        body = JSON.parse(body)
-        assert(body.code === 200)
-        done()
-      }
-      else{
-        done(err)
-      }
-    })
+  it('正确传参并返回业务数据', async () => {
+    const body = await checkedJson(await call('GET', '/comment/album?id=32311'))
+    assert(Array.isArray(body.comments))
   })
 })
